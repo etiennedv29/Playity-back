@@ -1,10 +1,9 @@
 var express = require("express");
 var router = express.Router();
 
-const { createPartController, endPartController } = require("../controllers/parts");
+const { createPartController } = require("../controllers/parts");
+const { checkSecurity } = require("../middlewares/security");
 
-router.post("/start", createPartController);
-
-router.put("/end", endPartController)
+router.post("/start", checkSecurity, createPartController);
 
 module.exports = router;

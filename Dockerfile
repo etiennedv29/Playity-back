@@ -1,15 +1,19 @@
-FROM node:20.10.0
+FROM node:22-slim
 
 WORKDIR /app
 
 COPY package*.json ./
 COPY yarn.lock ./
 
-RUN yarn install
+# --frozen-lockfile : installe exactement les versions du yarn.lock (le build est identique à chaque fois)
+# --production : n'installe pas les outils de test (jest, supertest)
+RUN yarn install --frozen-lockfile --production
 
-COPY . .
+COPY --chown=node:node . .
 
 EXPOSE 3000
 
-CMD [ "yarn", "start", "nodemon" ]
+# L'application tourne avec l'utilisateur "node" (droits limités) et non en root
+USER node
 
+CMD [ "yarn", "start" ]

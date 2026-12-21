@@ -1,5 +1,8 @@
 const Lobby = require("../models/lobbies");
 
+// Seules ces infos des joueurs sont envoyées aux autres joueurs du lobby (jamais l'email, le token ou le mot de passe)
+const PLAYER_PUBLIC_FIELDS = "username avatar";
+
 /**
  * Create Lobby request
  *
@@ -23,7 +26,7 @@ const addPlayerToLobby = async (code, playerId) => {
     { code },
     { $addToSet: { players: playerId } }, // addtoSet permet de push dans un tableau de sous doc mais gère l'unicité
     { new: true } // Récupérer la derniere version du lobby à jour
-  ).populate("players");
+  ).populate("players", PLAYER_PUBLIC_FIELDS);
 };
 
 /**
@@ -38,7 +41,7 @@ const removePlayerToLobby = async (code, playerId) => {
     { code },
     { $pull: { players: playerId } },
     { new: true }
-  ).populate("players");
+  ).populate("players", PLAYER_PUBLIC_FIELDS);
 };
 
 /**
@@ -48,7 +51,17 @@ const removePlayerToLobby = async (code, playerId) => {
  * @returns
  */
 const getLobbyByCode = async (code) => {
-  return Lobby.findOne({ code }).populate("players");
+  return Lobby.findOne({ code }).populate("players", PLAYER_PUBLIC_FIELDS);
+};
+
+/**
+ * Get lobby by id request
+ *
+ * @param {*} lobbyId
+ * @returns
+ */
+const getLobbyById = async (lobbyId) => {
+  return Lobby.findOne({ _id: lobbyId });
 };
 
 /**
@@ -71,5 +84,6 @@ module.exports = {
   addPlayerToLobby,
   removePlayerToLobby,
   getLobbyByCode,
+  getLobbyById,
   getPlayersByLobbyId,
 };

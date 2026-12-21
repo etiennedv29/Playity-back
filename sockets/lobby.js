@@ -29,37 +29,52 @@ const getNbSpotLeft = (lobby, userId) => {
 };
 
 module.exports = function register(io, socket) {
-  socket.on("joinLobby", async ({ code, userId }, callback) => {
-    const lobby = await getLobbyByCode(code);
+  // L'identité du joueur (socket.userId) vient du token vérifié à la connexion : on ne fait plus confiance à l'userId envoyé par le front
+  socket.on("joinLobby", async ({ code }, callback) => {
+    try {
+      const userId = socket.userId;
+      const lobby = await getLobbyByCode(code);
 
-    if (!lobby || getNbSpotLeft(lobby, userId) <= 0) {
-      return callback({ success: false, error: "Lobby doesn't exist" });
+      if (!lobby || getNbSpotLeft(lobby, userId) <= 0) {
+        return callback({ success: false, error: "Lobby doesn't exist" });
+      }
+
+      const lobbyToReturn = await addPlayerToLobby(code, userId);
+
+      socket.join(code);
+      socket.currentRoom = code;
+
+      io.to(code).emit("userJoined", { lobby: lobbyToReturn });
+
+      if (lobby) {
+        return callback({ success: true, lobby: lobbyToReturn });
+      }
+
+      return callback({ success: false });
+    } catch (exception) {
+      console.error("Erreur joinLobby :", exception);
+      callback({ success: false, error: "Internal Server Error" });
     }
-
-    const lobbyToReturn = await addPlayerToLobby(code, userId);
-
-    socket.join(code);
-    socket.currentRoom = code;
-
-    io.to(code).emit("userJoined", { lobby: lobbyToReturn });
-
-    if (lobby) {
-      return callback({ success: true, lobby: lobbyToReturn });
-    }
-
-    return callback({ success: false });
   });
 
-  socket.on("leaveLobby", async ({ code, userId }) => {
-    const lobby = await removePlayerToLobby(code, userId);
+  socket.on("leaveLobby", async ({ code }) => {
+    try {
+      const lobby = await removePlayerToLobby(code, socket.userId);
 
-    io.to(code).emit("userLeft", { lobby });
+      io.to(code).emit("userLeft", { lobby });
+    } catch (exception) {
+      console.error("Erreur leaveLobby :", exception);
+    }
   });
 
   // Déconnexion
   socket.on("disconnect", async () => {
-    const lobby = await removePlayerToLobby(socket.currentRoom, socket.userId);
+    try {
+      const lobby = await removePlayerToLobby(socket.currentRoom, socket.userId);
 
-    io.to(socket.currentRoom).emit("userLeft", { lobby });
+      io.to(socket.currentRoom).emit("userLeft", { lobby });
+    } catch (exception) {
+      console.error("Erreur disconnect :", exception);
+    }
   });
 };
