@@ -1,6 +1,10 @@
 const codeLength = 5;
 
-const { createLobby: createLobbyDB } = require("../repository/lobbies");
+const { randomInt } = require("crypto");
+const {
+  createLobby: createLobbyDB,
+  getLobbyByCode,
+} = require("../repository/lobbies");
 
 /**
  * Create Lobby in database
@@ -10,7 +14,12 @@ const { createLobby: createLobbyDB } = require("../repository/lobbies");
  * @returns
  */
 const createLobby = async (adminId, nbPlayers) => {
-  const code = generateRandomCode(codeLength);
+  let code = generateRandomCode(codeLength);
+
+  // Le code doit être unique : tant qu'un lobby existe déjà avec ce code, on en génère un nouveau
+  while (await getLobbyByCode(code)) {
+    code = generateRandomCode(codeLength);
+  }
 
   return await createLobbyDB({ admin: adminId, nbPlayers, code });
 };
@@ -25,7 +34,8 @@ function generateRandomCode(length) {
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   let code = "";
   for (let i = 0; i < length; i++) {
-    const randomIndex = Math.floor(Math.random() * letters.length);
+    // randomInt est un tirage au sort plus sûr que Math.random (les codes sont plus difficiles à deviner)
+    const randomIndex = randomInt(letters.length);
     code += letters[randomIndex];
   }
   return code;

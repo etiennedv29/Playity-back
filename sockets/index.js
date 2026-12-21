@@ -1,32 +1,21 @@
 const registerLobbyHandlers = require("./lobby");
 const {
-  spawnPiece,
   gameStart,
-  communicateMovingPieces,
-  updateScores,
-  endGame,
-  removeCompletedLines,
-  fixingPieces,
-  checkCompletedLine,
+  playerReady,
+  playerAction,
+  playerDisconnect,
 } = require("./multitris");
-
-const User = require("../models/users");
 
 module.exports = function registerSocketHandlers(io) {
   io.on("connection", (socket) => {
-
-    socket.on("register", (userId) => {
-      socket.userId = userId;
-    });
+    // socket.userId est déjà défini par le middleware checkSocketSecurity (voir bin/www)
+    console.log("[Socket] Connexion de", socket.userId);
+    socket.on("disconnect", () => console.log("[Socket] Déconnexion de", socket.userId));
 
     registerLobbyHandlers(io, socket);
-    spawnPiece(io, socket);
     gameStart(io, socket);
-    communicateMovingPieces(io, socket);
-    updateScores(io, socket);
-    endGame(io, socket);
-    removeCompletedLines(io, socket);
-    fixingPieces(io, socket);
-    checkCompletedLine(io, socket);
+    playerReady(io, socket);
+    playerAction(io, socket);
+    playerDisconnect(io, socket);
   });
 };

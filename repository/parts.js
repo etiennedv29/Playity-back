@@ -7,6 +7,11 @@ const createPart = async (part) => {
   return newPart.save();
 };
 
+// Fonction de récupération d'une partie avec son id
+const getPartById = async (partId) => {
+  return await Part.findOne({ _id: partId });
+};
+
 // Fonction d'enregistrement des scores d'un joueur donné pour une partie donnée
 const savePartPlayersStats = async (
   partId,
@@ -61,6 +66,7 @@ const changePartStatus = async (partId) => {
 
 module.exports = {
   createPart,
+  getPartById,
   savePartPlayersStats,
   savePartStats,
   changePartStatus,

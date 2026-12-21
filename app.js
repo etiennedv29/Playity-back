@@ -13,6 +13,9 @@ var partsRouter = require("./routes/parts");
 
 var app = express();
 
+// L'application est derrière le proxy de l'hébergeur : il faut lui faire confiance pour lire la vraie adresse IP du joueur (utile pour la limitation de tentatives)
+app.set("trust proxy", 1);
+
 app.use(cors());
 app.use(logger("dev"));
 app.use(express.json());

@@ -1,202 +1,293 @@
 const { endPartController } = require("../controllers/parts");
+const { getLobbyByCode } = require("../repository/lobbies");
+const { getPartById } = require("../repository/parts");
+const {
+  createGame,
+  buildGrid,
+  movePiece,
+  rotatePiece,
+  tickGame,
+  getTickInterval,
+} = require("../services/multitris");
 
-const COLS_PER_PLAYER = 10;
-const TETROMINOES = {
-  I: [[1, 1, 1, 1]],
-  O: [
-    [1, 1],
-    [1, 1],
-  ],
-  T: [
-    [0, 1, 0],
-    [1, 1, 1],
-  ],
-  S: [
-    [0, 1, 1],
-    [1, 1, 0],
-  ],
-  Z: [
-    [1, 1, 0],
-    [0, 1, 1],
-  ],
-  J: [
-    [1, 0, 0],
-    [1, 1, 1],
-  ],
-  L: [
-    [0, 0, 1],
-    [1, 1, 1],
-  ],
-};
+const START_TIMEOUT = 10000; // si un joueur n'est pas prêt au bout de 10 s, on lance quand même la partie
 
+// Toutes les parties en cours, par code de lobby. C'est ici (et seulement ici) que vit l'état du jeu
 const games = new Map();
 
 /**
- * Génération random d'une pièce parmi la liste puis transmission à tous les joueurs, dont le demandeur
- * 
- * @param {*} io 
- * @param {*} socket 
+ * Envoi de la grille (pièces posées + pièces en mouvement) à tous les joueurs de la partie
+ *
+ * @param {*} io
+ * @param {*} game
  */
-function spawnPiece(io, socket) {
-  socket.on("spawn_piece", ({ currentPlayerIndex, code }) => {
-    // Générer random la pièce qui va tomber
-    let piecesType = Object.keys(TETROMINOES);
-    let randomPieceIndex = Math.floor(Math.random() * piecesType.length);
-    let randomPieceShape = TETROMINOES[piecesType[randomPieceIndex]];
-
-    // Colonne de la case en haut à gauche de la pièce qui va tomber (en récupérant la largeur de la pièce : randomPieceShape[0])
-    let newPieceStartCol = Math.floor(
-      currentPlayerIndex * COLS_PER_PLAYER +
-        (COLS_PER_PLAYER - randomPieceShape[0].length) / 2
-    );
-
-    // Pièce à envoyer à tout le monde
-    let spawnedPiece = {
-      playerIndex: currentPlayerIndex,
-      newShape: randomPieceShape,
-      newRow: 0,
-      newCol: newPieceStartCol,
-    };
-    let oldPiece = { oldShape: [], oldRow: "", oldCol: "" };
-
-    // Envoi à tout le monde dans le lobby
-
-    io.to(code).emit("receive_piece", [oldPiece, spawnedPiece]);
-  });
+function emitGameState(io, game) {
+  io.to(game.code).emit("game_state", { grid: buildGrid(game) });
 }
 
 /**
- * Récupération de l'information que l'admin a lancé la partie et transmission à tous les joueurs dont l'admin
- * 
- * @param {*} io 
- * @param {*} socket 
+ * Envoi du tableau des scores à tous les joueurs de la partie
+ *
+ * @param {*} io
+ * @param {*} game
+ */
+function emitPartScores(io, game) {
+  io.to(game.code).emit("part_scores", game.stats);
+}
+
+/**
+ * Arrêt de la boucle de jeu (descente automatique des pièces)
+ *
+ * @param {*} game
+ */
+function stopLoop(game) {
+  clearInterval(game.timer);
+  game.timer = null;
+}
+
+/**
+ * Démarrage (ou redémarrage quand la vitesse change) de la descente automatique des pièces, pour toute la partie
+ *
+ * @param {*} io
+ * @param {*} game
+ */
+function startLoop(io, game) {
+  stopLoop(game);
+  game.status = "running";
+  game.tickInterval = getTickInterval(game.stats.completedLines);
+  game.timer = setInterval(() => runTick(io, game), game.tickInterval);
+}
+
+/**
+ * Un tick de la partie : le moteur fait descendre / fixer / respawn les pièces, puis on informe les joueurs
+ *
+ * @param {*} io
+ * @param {*} game
+ */
+function runTick(io, game) {
+  const result = tickGame(game);
+
+  // Les joueurs reçoivent les lignes supprimées pour pouvoir afficher les explosions
+  result.clearedLines.forEach(({ playerIndex, rows }) => {
+    io.to(game.code).emit("lines_cleared", { playerIndex, rows });
+  });
+  emitGameState(io, game);
+
+  if (result.clearedLines.length > 0) {
+    emitPartScores(io, game);
+    // Toutes les 10 lignes, le jeu accélère
+    if (getTickInterval(game.stats.completedLines) !== game.tickInterval) {
+      startLoop(io, game);
+    }
+  }
+
+  if (result.gameOver) {
+    endGame(io, game);
+  }
+}
+
+/**
+ * Lorsqu'il n'est pas possible de poser une pièce, le jeu s'arrête. Le back le détecte lui-même, une seule fois,
+ * puis informe tous les joueurs et enregistre les scores
+ *
+ * @param {*} io
+ * @param {*} game
+ */
+function endGame(io, game) {
+  console.log("[Multitris] Fin de partie pour le lobby", game.code, JSON.stringify(game.stats));
+  stopLoop(game);
+  game.status = "finished";
+  games.delete(game.code);
+
+  emitPartScores(io, game);
+  io.to(game.code).emit("end_game", game.code);
+  endPartController(game.partId, game.stats);
+}
+
+/**
+ * Lancement réel de la partie, quand tous les joueurs sont prêts (ou au bout du délai d'attente)
+ *
+ * @param {*} io
+ * @param {*} game
+ */
+function launchGame(io, game) {
+  if (game.status !== "waiting") {
+    return;
+  }
+  clearTimeout(game.startTimeout);
+  console.log("[Multitris] Partie lancée pour le lobby", game.code);
+  emitPartScores(io, game);
+  startLoop(io, game);
+}
+
+/**
+ * Récupération de l'information que l'admin a lancé la partie : le back crée la partie en mémoire à partir du lobby
+ * puis transmet à tous les joueurs dont l'admin que la partie démarre
+ *
+ * @param {*} io
+ * @param {*} socket
  */
 function gameStart(io, socket) {
-  socket.on("gameStart", ({ code, startedBy, partId }) => {
-    let gameStarted = { gameStartInfo: true, startedBy, partId };
-    io.to(code).emit("gameStartedNow", gameStarted);
-  });
-}
+  socket.on("gameStart", async ({ code, startedBy, partId }) => {
+    try {
+      console.log("[Multitris] gameStart reçu, lobby", code, "par", socket.userId);
 
-/**
- * à chaque mouvement de pièce (d,g,b,rotation), l'info est récupérée et renvoyée à tous les joueurs
- * 
- * @param {*} io 
- * @param {*} socket 
- */
-function communicateMovingPieces(io, socket) {
-  socket.on(
-    "move_piece",
-    ([
-      { oldShape, oldRow, oldCol },
-      { playerIndex, newShape, newRow, newCol, code },
-    ]) => {
-      let oldPiece = { oldShape, oldRow, oldCol };
-      let newPiece = { playerIndex, newShape, newRow, newCol };
-      socket.to(code).emit("receive_piece", [oldPiece, newPiece]);
-    }
-  );
-}
-
-
-function removeCompletedLines(io, socket) {
-  socket.on("completed_lines", (playerId, rowsIndex, code) => {
-    io.to(code).emit("delete_lines", (playerId, rowsIndex));
-  });
-}
-
-function updateScores(io, socket) {
-  socket.on(
-    "player_scores",
-    ({ code, playerId, completedLines, piecesSpawned }) => {
-      // Si aucun tableau de scores n'est associé à ce code, on le créée
-      if (!games.has(code)) {
-        games.set(code, {
-          playersStats: [],
-          numberOfPieces: 0,
-          completedLines: 0,
-          teamScore: 0,
-        });
+      // Sécurité : si la partie existe déjà (double clic de l'admin par exemple), on ne la recrée pas
+      if (games.has(code)) {
+        console.log("[Multitris] gameStart ignoré : une partie existe déjà pour ce lobby");
+        return;
       }
-      const gamePartDetails = games.get(code);
 
-      const scoreTab = { 1: 100, 2: 300, 3: 500, 4: 800 };
-      let playerPoints = scoreTab[completedLines] || 0;
-      // On vérifie si le joueur existe déjà dans les gamePartDetails
-      let currentPlayer = gamePartDetails.playersStats.find(
-        (e) => e.player === playerId
-      );
-      if (!currentPlayer) {
-        currentPlayer = {
-          player: playerId,
-          completedLines: 0,
-          score: 0,
-        };
-        gamePartDetails.playersStats.push(currentPlayer);
+      const lobby = await getLobbyByCode(code);
+      if (!lobby) {
+        console.log("[Multitris] gameStart ignoré : lobby introuvable");
+        return;
       }
-      // On met à jour les stats de la partie et du joueur
-      currentPlayer.completedLines += completedLines;
-      currentPlayer.score += playerPoints;
-      gamePartDetails.completedLines += completedLines;
-      gamePartDetails.numberOfPieces += piecesSpawned;
-      gamePartDetails.teamScore += playerPoints;
-      // On renvoie le tout dans l'événement part_scores
-      io.to(code).emit("part_scores", gamePartDetails);
-    }
-  );
-}
 
-/**
- * Lorsqu'il n'est pas possible de poser une pièce, le jeu s'arrête. L'info est envoyée en back pour broadcast à tous les joueurs
- * 
- * @param {*} io 
- * @param {*} socket 
- */
-function endGame(io, socket) {
-  socket.on("end_game", ({ code, partId }) => {
-    io.to(code).emit("end_game", code);
-    const gamePartDetails = games.get(code);
-    endPartController(partId, gamePartDetails);
+      // Seul l'admin du lobby peut lancer la partie
+      if (String(lobby.admin) !== socket.userId) {
+        console.log("[Multitris] gameStart ignoré : cet utilisateur n'est pas l'admin du lobby");
+        return;
+      }
+
+      // La partie (créée en base juste avant par l'admin) doit bien appartenir à ce lobby et être en cours
+      const part = await getPartById(partId);
+      if (!part || String(part.lobby) !== String(lobby._id) || part.status !== "ongoing") {
+        console.log("[Multitris] gameStart ignoré : la partie", partId, "n'existe pas, n'est pas à ce lobby ou n'est pas en cours");
+        return;
+      }
+
+      // On revérifie juste avant de créer la partie : pendant les attentes de la base de données, un 2e clic a pu arriver
+      if (games.has(code)) {
+        console.log("[Multitris] gameStart ignoré : une partie existe déjà pour ce lobby");
+        return;
+      }
+
+      // L'ordre des joueurs du lobby donne l'index (et la couleur) de chaque joueur
+      const playersIds = lobby.players.map((player) => String(player._id));
+      const game = createGame(code, partId, playersIds);
+      game.startTimeout = setTimeout(() => launchGame(io, game), START_TIMEOUT);
+      games.set(code, game);
+      console.log("[Multitris] Partie créée pour le lobby", code, "avec", playersIds.length, "joueur(s)");
+
+      let gameStarted = { gameStartInfo: true, startedBy, partId };
+      io.to(code).emit("gameStartedNow", gameStarted);
+    } catch (exception) {
+      console.error("Erreur gameStart :", exception);
+    }
   });
 }
 
 /**
- * Lorsq'un joueur a une pièce qui arrive en bas, il communique l'info à tous les autres joueurs
- * 
- * @param {*} io 
- * @param {*} socket 
+ * Un joueur prévient que son écran de jeu est affiché et prêt à recevoir la partie.
+ * Il reçoit la grille actuelle, et la partie démarre quand tout le monde est prêt
+ *
+ * @param {*} io
+ * @param {*} socket
  */
-function fixingPieces(io, socket) {
-  socket.on(
-    "transfer_piece_from_moving_to_fixed",
-    ({ playerIndex, code, piece }) => {
-      io.to(code).emit("transfer_grid_to_grid_to_be_done", {
-        playerIndex,
-        piece,
-      });
+function playerReady(io, socket) {
+  socket.on("player_ready", ({ code }) => {
+    const game = games.get(code);
+    const player = game?.players.find((p) => p.id === socket.userId);
+    if (!player) {
+      console.log("[Multitris] player_ready ignoré : partie introuvable pour le lobby", code, "ou joueur", socket.userId, "inconnu");
+      return;
     }
-  );
+
+    player.ready = true;
+    console.log("[Multitris] Joueur prêt :", socket.userId);
+    socket.emit("game_state", { grid: buildGrid(game) });
+    socket.emit("part_scores", game.stats);
+
+    // La partie démarre quand tous les joueurs encore connectés sont prêts
+    const everyoneReady = game.players.every((p) => p.ready || !p.connected);
+    if (everyoneReady) {
+      launchGame(io, game);
+    }
+  });
 }
 
-function checkCompletedLine(io, socket) {
-  socket.on(
-    "check_completed_line",
-    ({ playerIndex, code, pieceToTransfer }) => {
-      io.to(code).emit("check_completed_line_to_be_done", {
-        playerIndex,
-        pieceToTransfer,
-      });
+/**
+ * à chaque action d'un joueur (gauche, droite, bas, rotation), le back vérifie et applique le mouvement,
+ * puis renvoie la nouvelle grille à tous les joueurs. Le joueur ne dit jamais où est sa pièce, seulement ce qu'il veut faire
+ *
+ * @param {*} io
+ * @param {*} socket
+ */
+function playerAction(io, socket) {
+  socket.on("player_action", ({ code, action }) => {
+    const game = games.get(code);
+    if (!game || game.status !== "running") {
+      return;
     }
-  );
+
+    // Le joueur est identifié par son userId enregistré à la connexion (event "register")
+    const playerIndex = game.players.findIndex((p) => p.id === socket.userId);
+    if (playerIndex === -1) {
+      return;
+    }
+
+    let hasChanged = false;
+    switch (action) {
+      case "left":
+        hasChanged = movePiece(game, playerIndex, -1, 0);
+        break;
+      case "right":
+        hasChanged = movePiece(game, playerIndex, 1, 0);
+        break;
+      case "down":
+        hasChanged = movePiece(game, playerIndex, 0, 1);
+        break;
+      case "rotate":
+        hasChanged = rotatePiece(game, playerIndex);
+        break;
+      default:
+        break;
+    }
+
+    if (hasChanged) {
+      emitGameState(io, game);
+    }
+  });
+}
+
+/**
+ * Si un joueur quitte la partie, sa pièce disparait et il ne reçoit plus de pièce.
+ * Quand plus personne n'est connecté, la partie est supprimée de la mémoire
+ *
+ * @param {*} io
+ * @param {*} socket
+ */
+function playerDisconnect(io, socket) {
+  socket.on("disconnect", () => {
+    games.forEach((game) => {
+      const playerIndex = game.players.findIndex((p) => p.id === socket.userId);
+      if (playerIndex === -1) {
+        return;
+      }
+
+      console.log("[Multitris] Joueur déconnecté :", socket.userId, "(lobby", game.code + ")");
+      game.players[playerIndex].connected = false;
+      game.players[playerIndex].piece = null;
+
+      if (game.players.every((p) => !p.connected)) {
+        stopLoop(game);
+        clearTimeout(game.startTimeout);
+        games.delete(game.code);
+      } else if (game.status === "waiting") {
+        // Il ne manquait peut-être que ce joueur pour démarrer
+        const everyoneReady = game.players.every((p) => p.ready || !p.connected);
+        everyoneReady && launchGame(io, game);
+      } else {
+        emitGameState(io, game);
+      }
+    });
+  });
 }
 
 module.exports = {
   gameStart,
-  spawnPiece,
-  communicateMovingPieces,
-  updateScores,
-  endGame,
-  removeCompletedLines,
-  fixingPieces,
-  checkCompletedLine,
+  playerReady,
+  playerAction,
+  playerDisconnect,
 };
