@@ -6,6 +6,7 @@ const {
   buildGameState,
   movePiece,
   rotatePiece,
+  dropPiece,
   tickGame,
   getTickInterval,
 } = require("../services/multitris");
@@ -65,8 +66,18 @@ function startLoop(io, game) {
  * @param {*} game
  */
 function runTick(io, game) {
-  const result = tickGame(game);
+  applyResult(io, game, tickGame(game));
+}
 
+/**
+ * Informe les joueurs de ce qui vient de se passer dans le moteur (tick ou chute immédiate d'un joueur) :
+ * lignes supprimées, nouvel état du jeu, scores, accélération et fin de partie
+ *
+ * @param {*} io
+ * @param {*} game
+ * @param {*} result
+ */
+function applyResult(io, game, result) {
   // Les joueurs reçoivent les lignes supprimées pour pouvoir afficher les explosions
   result.clearedLines.forEach(({ playerIndex, rows }) => {
     io.to(game.code).emit("lines_cleared", { playerIndex, rows });
@@ -208,7 +219,7 @@ function playerReady(io, socket) {
 }
 
 /**
- * à chaque action d'un joueur (gauche, droite, bas, rotation), le back vérifie et applique le mouvement,
+ * à chaque action d'un joueur (gauche, droite, bas, rotation, chute immédiate), le back vérifie et applique le mouvement,
  * puis renvoie la nouvelle grille à tous les joueurs. Le joueur ne dit jamais où est sa pièce, seulement ce qu'il veut faire
  * Chaque action porte un numéro (seq) : le back le mémorise puis le renvoie, pour que le front sache quelles actions
  * ont déjà été traitées (même refusées). Le front peut ainsi déplacer sa pièce tout de suite à l'écran (prédiction),
@@ -224,7 +235,7 @@ function playerAction(io, socket) {
       return;
     }
 
-    // Le joueur est identifié par son userId enregistré à la connexion (event "register")
+    // Le joueur est identifié par son userId, vérifié par le back à la connexion du socket (socket.userId)
     const playerIndex = game.players.findIndex((p) => p.id === socket.userId);
     if (playerIndex === -1) {
       return;
@@ -237,6 +248,7 @@ function playerAction(io, socket) {
     }
 
     let hasChanged = false;
+    let dropResult = null;
     switch (action) {
       case "left":
         hasChanged = movePiece(game, playerIndex, -1, 0);
@@ -250,11 +262,18 @@ function playerAction(io, socket) {
       case "rotate":
         hasChanged = rotatePiece(game, playerIndex);
         break;
+      case "drop":
+        dropResult = dropPiece(game, playerIndex);
+        hasChanged = dropResult.changed;
+        break;
       default:
         break;
     }
 
-    if (hasChanged) {
+    if (dropResult && hasChanged) {
+      // La pièce a pu être fixée : il faut prévenir de tout ce qui change (lignes, scores, fin de partie...)
+      applyResult(io, game, dropResult);
+    } else if (hasChanged) {
       emitGameState(io, game);
     } else {
       // Action impossible (mur, pièce posée...) : seul le joueur concerné doit être prévenu pour annuler sa prédiction

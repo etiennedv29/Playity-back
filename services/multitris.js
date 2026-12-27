@@ -12,6 +12,8 @@ const LINES_FOR_ACCELERATION = 10; // toutes les 10 lignes, le jeu accélère
 const FIXED_GRID_NAME = "fixedGrid";
 const MOVING_GRID_NAME = "movingGrid";
 
+const NEXT_PIECES_COUNT = 5; // chaque joueur connait à l'avance ses 5 prochaines pièces
+
 const SCORE_TAB = { 1: 100, 2: 300, 3: 500, 4: 800 };
 
 const TETROMINOES = {
@@ -43,7 +45,18 @@ const TETROMINOES = {
 };
 
 /**
+ * Tirage au hasard du nom d'une pièce ("I", "O", "T", "S", "Z", "J" ou "L")
+ *
+ * @returns
+ */
+const getRandomPieceName = () => {
+  const piecesNames = Object.keys(TETROMINOES);
+  return piecesNames[Math.floor(Math.random() * piecesNames.length)];
+};
+
+/**
  * Création d'une partie. Chaque joueur a une seule pièce en mouvement à la fois (player.piece), qui vaut null s'il n'en a pas
+ * Il a aussi la liste de ses prochaines pièces (player.nextPieces) : la première de la liste est celle qu'il recevra
  * Le joueur d'index i colorie ses cases avec la valeur i + 1 dans la grille
  *
  * @param {*} code
@@ -66,6 +79,7 @@ const createGame = (code, partId, playersIds) => {
       connected: true,
       ready: false,
       lastSeq: 0, // numéro de la dernière action de ce joueur traitée par le back (sert à la prédiction côté front)
+      nextPieces: Array.from({ length: NEXT_PIECES_COUNT }, () => getRandomPieceName()),
     })),
     // Même structure que celle envoyée aux joueurs dans l'événement part_scores
     stats: {
@@ -165,6 +179,7 @@ const buildGameState = (game) => {
       id: player.id,
       piece: player.piece,
       lastSeq: player.lastSeq,
+      nextPieces: player.nextPieces.map((pieceName) => TETROMINOES[pieceName]),
     })),
   };
 };
@@ -257,7 +272,7 @@ const addScores = (game, playerIndex, completedLines, piecesSpawned) => {
 };
 
 /**
- * Génération random d'une pièce parmi la liste, puis placement en haut au milieu des colonnes du joueur.
+ * Apparition de la prochaine pièce du joueur, placée en haut au milieu des colonnes du joueur.
  * Retourne "spawned" si c'est ok, "waiting" si une autre pièce occupe la place (on réessaiera au prochain tick),
  * et "gameOver" si la place est prise par les pièces posées => fin de partie
  *
@@ -266,20 +281,20 @@ const addScores = (game, playerIndex, completedLines, piecesSpawned) => {
  * @returns
  */
 const spawnPiece = (game, playerIndex) => {
-  const piecesType = Object.keys(TETROMINOES);
-  const randomPieceIndex = Math.floor(Math.random() * piecesType.length);
-  const randomPieceShape = TETROMINOES[piecesType[randomPieceIndex]];
+  // La pièce qui va apparaitre est la première de la liste des prochaines pièces du joueur
+  const player = game.players[playerIndex];
+  const pieceShape = TETROMINOES[player.nextPieces[0]];
 
-  // Colonne de la case en haut à gauche de la pièce qui va tomber (en récupérant la largeur de la pièce : randomPieceShape[0])
+  // Colonne de la case en haut à gauche de la pièce qui va tomber (en récupérant la largeur de la pièce : pieceShape[0])
   const newPieceStartCol = Math.floor(
     playerIndex * COLS_PER_PLAYER +
-      (COLS_PER_PLAYER - randomPieceShape[0].length) / 2
+      (COLS_PER_PLAYER - pieceShape[0].length) / 2
   );
 
   const collisionResult = checkCollision(
     game,
     playerIndex,
-    randomPieceShape,
+    pieceShape,
     0,
     newPieceStartCol
   );
@@ -288,11 +303,14 @@ const spawnPiece = (game, playerIndex) => {
     return collisionResult.gridName === FIXED_GRID_NAME ? "gameOver" : "waiting";
   }
 
-  game.players[playerIndex].piece = {
-    shape: randomPieceShape,
+  player.piece = {
+    shape: pieceShape,
     row: 0,
     col: newPieceStartCol,
   };
+  // La pièce quitte la liste (on ne l'enlève que si elle a pu apparaitre), et une nouvelle est ajoutée à la fin
+  player.nextPieces.shift();
+  player.nextPieces.push(getRandomPieceName());
   addScores(game, playerIndex, 0, 1);
   return "spawned";
 };
@@ -360,6 +378,42 @@ const rotatePiece = (game, playerIndex) => {
 };
 
 /**
+ * Chute immédiate (touche espace) : la pièce descend d'un coup le plus bas possible.
+ * Si elle arrive sur le sol ou sur les pièces posées, elle est fixée tout de suite et le joueur reçoit sa prochaine pièce.
+ * Si elle s'arrête sur la pièce d'un autre joueur, elle attend simplement.
+ * Retourne le même type de résultat qu'un tick : changed (la pièce a bougé), clearedLines et gameOver
+ *
+ * @param {*} game
+ * @param {*} playerIndex
+ * @returns
+ */
+const dropPiece = (game, playerIndex) => {
+  const result = { changed: false, clearedLines: [], gameOver: false };
+  const piece = game.players[playerIndex].piece;
+  if (!piece) {
+    return result;
+  }
+
+  // La pièce descend tant que la case du dessous est libre
+  while (movePiece(game, playerIndex, 0, 1)) {
+    result.changed = true;
+  }
+
+  // Elle ne peut plus descendre : est-ce à cause du sol / des pièces posées (on fixe) ou de la pièce d'un autre joueur (on attend) ?
+  const collisionResult = checkCollision(game, playerIndex, piece.shape, piece.row + 1, piece.col);
+  if (collisionResult.gridName === FIXED_GRID_NAME) {
+    const lockResult = lockAndRespawn(game, playerIndex);
+    if (lockResult.clearedRows.length > 0) {
+      result.clearedLines.push({ playerIndex, rows: lockResult.clearedRows });
+    }
+    result.gameOver = lockResult.gameOver;
+    result.changed = true;
+  }
+
+  return result;
+};
+
+/**
  * Transfert de la pièce du joueur vers la grille fixe, puis suppression des lignes complètes.
  * Retourne la liste des index de lignes supprimées (vide s'il n'y en a pas)
  *
@@ -413,6 +467,20 @@ const removeCompletedLines = (game, playerIndex) => {
 };
 
 /**
+ * Fixe la pièce du joueur dans la grille, supprime les lignes complètes, puis lui donne sa prochaine pièce.
+ * Retourne les lignes supprimées (clearedRows) et si la partie est terminée (gameOver)
+ *
+ * @param {*} game
+ * @param {*} playerIndex
+ * @returns
+ */
+const lockAndRespawn = (game, playerIndex) => {
+  const clearedRows = lockPiece(game, playerIndex);
+  const gameOver = spawnPiece(game, playerIndex) === "gameOver";
+  return { clearedRows, gameOver };
+};
+
+/**
  * Un "tick" du jeu : chaque pièce descend d'une case. Si elle touche le sol ou les pièces posées, elle est fixée
  * puis le joueur reçoit tout de suite sa nouvelle pièce. Un joueur sans pièce essaie d'en recevoir une.
  * Comme c'est le serveur qui fait descendre et fixer les pièces, une pièce ne peut être fixée (et remplacée) qu'une seule fois
@@ -452,11 +520,11 @@ const tickGame = (game) => {
       player.piece.row += 1;
     } else if (collisionCheck.gridName === FIXED_GRID_NAME) {
       // Arrivée en bas : on fixe la pièce, on compte les lignes puis on respawn pour ce joueur
-      const clearedRows = lockPiece(game, playerIndex);
-      if (clearedRows.length > 0) {
-        result.clearedLines.push({ playerIndex, rows: clearedRows });
+      const lockResult = lockAndRespawn(game, playerIndex);
+      if (lockResult.clearedRows.length > 0) {
+        result.clearedLines.push({ playerIndex, rows: lockResult.clearedRows });
       }
-      if (spawnPiece(game, playerIndex) === "gameOver") {
+      if (lockResult.gameOver) {
         result.gameOver = true;
         break;
       }
@@ -481,6 +549,7 @@ const getTickInterval = (completedLines) => {
 module.exports = {
   COLS_PER_PLAYER,
   ROWS,
+  NEXT_PIECES_COUNT,
   TETROMINOES,
   createGame,
   buildGrid,
@@ -489,6 +558,7 @@ module.exports = {
   spawnPiece,
   movePiece,
   rotatePiece,
+  dropPiece,
   lockPiece,
   tickGame,
   getTickInterval,
