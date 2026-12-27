@@ -3,7 +3,7 @@ const { getLobbyByCode } = require("../repository/lobbies");
 const { getPartById } = require("../repository/parts");
 const {
   createGame,
-  buildGrid,
+  buildGameState,
   movePiece,
   rotatePiece,
   tickGame,
@@ -16,13 +16,13 @@ const START_TIMEOUT = 10000; // si un joueur n'est pas prêt au bout de 10 s, on
 const games = new Map();
 
 /**
- * Envoi de la grille (pièces posées + pièces en mouvement) à tous les joueurs de la partie
+ * Envoi de l'état du jeu (grille + pièces) à tous les joueurs de la partie
  *
  * @param {*} io
  * @param {*} game
  */
 function emitGameState(io, game) {
-  io.to(game.code).emit("game_state", { grid: buildGrid(game) });
+  io.to(game.code).emit("game_state", buildGameState(game));
 }
 
 /**
@@ -196,7 +196,7 @@ function playerReady(io, socket) {
 
     player.ready = true;
     console.log("[Multitris] Joueur prêt :", socket.userId);
-    socket.emit("game_state", { grid: buildGrid(game) });
+    socket.emit("game_state", buildGameState(game));
     socket.emit("part_scores", game.stats);
 
     // La partie démarre quand tous les joueurs encore connectés sont prêts
@@ -210,12 +210,15 @@ function playerReady(io, socket) {
 /**
  * à chaque action d'un joueur (gauche, droite, bas, rotation), le back vérifie et applique le mouvement,
  * puis renvoie la nouvelle grille à tous les joueurs. Le joueur ne dit jamais où est sa pièce, seulement ce qu'il veut faire
+ * Chaque action porte un numéro (seq) : le back le mémorise puis le renvoie, pour que le front sache quelles actions
+ * ont déjà été traitées (même refusées). Le front peut ainsi déplacer sa pièce tout de suite à l'écran (prédiction),
+ * puis se recaler sur ce que dit le back
  *
  * @param {*} io
  * @param {*} socket
  */
 function playerAction(io, socket) {
-  socket.on("player_action", ({ code, action }) => {
+  socket.on("player_action", ({ code, action, seq }) => {
     const game = games.get(code);
     if (!game || game.status !== "running") {
       return;
@@ -225,6 +228,12 @@ function playerAction(io, socket) {
     const playerIndex = game.players.findIndex((p) => p.id === socket.userId);
     if (playerIndex === -1) {
       return;
+    }
+
+    // On mémorise le numéro de l'action, à condition qu'il soit un entier plus grand que le précédent
+    const player = game.players[playerIndex];
+    if (Number.isSafeInteger(seq) && seq > player.lastSeq) {
+      player.lastSeq = seq;
     }
 
     let hasChanged = false;
@@ -247,6 +256,9 @@ function playerAction(io, socket) {
 
     if (hasChanged) {
       emitGameState(io, game);
+    } else {
+      // Action impossible (mur, pièce posée...) : seul le joueur concerné doit être prévenu pour annuler sa prédiction
+      socket.emit("game_state", buildGameState(game));
     }
   });
 }

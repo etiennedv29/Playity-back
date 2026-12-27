@@ -3,6 +3,7 @@ const {
   COLS_PER_PLAYER,
   createGame,
   buildGrid,
+  buildGameState,
   checkCollision,
   spawnPiece,
   movePiece,
@@ -115,5 +116,19 @@ describe("Moteur Multitris", () => {
     expect(getTickInterval(0)).toBe(500);
     expect(getTickInterval(10)).toBe(450);
     expect(getTickInterval(1000)).toBe(150);
+  });
+
+  it("envoie dans l'état du jeu la grille fixe, la pièce de chaque joueur et son dernier numéro d'action", () => {
+    const game = createGame("ABCD", "part1", ["u1", "u2"]);
+    tickGame(game);
+    game.players[1].lastSeq = 7;
+
+    const state = buildGameState(game);
+    expect(state.grid).toEqual(buildGrid(game));
+    expect(state.fixedGrid).toEqual(game.fixedGrid);
+    expect(state.players.map((p) => p.id)).toEqual(["u1", "u2"]);
+    expect(state.players[0].piece).toEqual(game.players[0].piece);
+    expect(state.players[0].lastSeq).toBe(0);
+    expect(state.players[1].lastSeq).toBe(7);
   });
 });

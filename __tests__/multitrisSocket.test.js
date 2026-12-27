@@ -1,0 +1,111 @@
+// Test des échanges socket de Multitris avec une fausse base de données et de faux sockets :
+// on vérifie que le back renvoie le numéro (seq) des actions, même quand elles sont refusées
+
+jest.mock("../controllers/parts", () => ({ endPartController: jest.fn() }));
+jest.mock("../repository/lobbies", () => ({
+  getLobbyByCode: jest.fn(async () => ({
+    _id: "lobby1",
+    admin: "u1",
+    players: [{ _id: "u1" }, { _id: "u2" }],
+  })),
+}));
+jest.mock("../repository/parts", () => ({
+  getPartById: jest.fn(async () => ({ lobby: "lobby1", status: "ongoing" })),
+}));
+
+const { gameStart, playerReady, playerAction } = require("../sockets/multitris");
+
+// Faux socket : on enregistre les listeners et les messages envoyés
+const createFakeSocket = (userId) => {
+  const handlers = {};
+  const sent = [];
+  return {
+    userId,
+    sent,
+    on: (name, fn) => {
+      handlers[name] = fn;
+    },
+    emit: (name, data) => sent.push({ name, data }),
+    trigger: (name, data) => handlers[name](data),
+  };
+};
+
+// Fausse io : io.to(code).emit(...) est enregistré dans broadcasts
+const createFakeIo = () => {
+  const broadcasts = [];
+  return {
+    broadcasts,
+    to: () => ({ emit: (name, data) => broadcasts.push({ name, data }) }),
+  };
+};
+
+let testNumber = 0; // un code de lobby différent par test : les parties restent en mémoire d'un test à l'autre
+
+describe("Sockets Multitris : numéro des actions", () => {
+  let io, socket1, socket2, code;
+
+  beforeEach(async () => {
+    testNumber++;
+    code = "LOBBY" + testNumber;
+    jest.useFakeTimers();
+    io = createFakeIo();
+    socket1 = createFakeSocket("u1");
+    socket2 = createFakeSocket("u2");
+    [socket1, socket2].forEach((socket) => {
+      gameStart(io, socket);
+      playerReady(io, socket);
+      playerAction(io, socket);
+    });
+
+    // L'admin lance la partie, puis les 2 joueurs sont prêts : la partie démarre
+    await socket1.trigger("gameStart", { code, startedBy: "u1", partId: "p1" });
+    socket1.trigger("player_ready", { code });
+    socket2.trigger("player_ready", { code });
+    // Un tick : chaque joueur reçoit sa pièce
+    jest.advanceTimersByTime(500);
+    io.broadcasts.length = 0;
+    socket1.sent.length = 0;
+  });
+
+  afterEach(() => {
+    // Fin de partie : arrête la boucle pour ne pas laisser de timer actif
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  it("diffuse l'état avec le numéro de l'action quand la pièce a bougé", () => {
+    socket1.trigger("player_action", { code, action: "left", seq: 3 });
+
+    expect(io.broadcasts.length).toBe(1);
+    const state = io.broadcasts[0].data;
+    expect(state.players[0].lastSeq).toBe(3);
+    expect(state.players[1].lastSeq).toBe(0);
+    expect(state.fixedGrid).toBeDefined();
+  });
+
+  it("répond seulement au joueur concerné quand l'action est impossible, avec son numéro", () => {
+    // Beaucoup de déplacements à gauche : la pièce finit contre le mur et les derniers sont refusés
+    for (let seq = 1; seq <= 12; seq++) {
+      socket1.trigger("player_action", { code, action: "left", seq });
+    }
+    io.broadcasts.length = 0;
+    socket1.sent.length = 0;
+
+    socket1.trigger("player_action", { code, action: "left", seq: 13 });
+
+    expect(io.broadcasts.length).toBe(0); // rien pour les autres joueurs
+    expect(socket1.sent.length).toBe(1);
+    expect(socket1.sent[0].name).toBe("game_state");
+    expect(socket1.sent[0].data.players[0].lastSeq).toBe(13);
+  });
+
+  it("ignore un numéro d'action invalide ou plus ancien", () => {
+    socket1.trigger("player_action", { code, action: "right", seq: 5 });
+    socket1.trigger("player_action", { code, action: "right", seq: 2 });
+    socket1.trigger("player_action", { code, action: "right", seq: "abc" });
+    socket1.trigger("player_action", { code, action: "right" });
+
+    const lastState = io.broadcasts[io.broadcasts.length - 1].data;
+    expect(lastState.players[0].lastSeq).toBe(5);
+  });
+});
