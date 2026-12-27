@@ -65,6 +65,7 @@ const createGame = (code, partId, playersIds) => {
       piece: null, // { shape, row, col }
       connected: true,
       ready: false,
+      lastSeq: 0, // numéro de la dernière action de ce joueur traitée par le back (sert à la prédiction côté front)
     })),
     // Même structure que celle envoyée aux joueurs dans l'événement part_scores
     stats: {
@@ -145,6 +146,27 @@ const buildGrid = (game) => {
   });
 
   return grid;
+};
+
+/**
+ * L'état du jeu envoyé aux joueurs :
+ * - grid : la grille complète à afficher (pièces posées + pièces en mouvement)
+ * - fixedGrid et players : de quoi permettre au front de déplacer tout de suite la pièce de son joueur à l'écran
+ *   (prédiction), sans attendre la réponse du back. lastSeq indique jusqu'à quelle action le back a déjà répondu
+ *
+ * @param {*} game
+ * @returns
+ */
+const buildGameState = (game) => {
+  return {
+    grid: buildGrid(game),
+    fixedGrid: game.fixedGrid,
+    players: game.players.map((player) => ({
+      id: player.id,
+      piece: player.piece,
+      lastSeq: player.lastSeq,
+    })),
+  };
 };
 
 /**
@@ -462,6 +484,7 @@ module.exports = {
   TETROMINOES,
   createGame,
   buildGrid,
+  buildGameState,
   checkCollision,
   spawnPiece,
   movePiece,
