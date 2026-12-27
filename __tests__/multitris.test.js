@@ -1,6 +1,8 @@
 const {
   ROWS,
   COLS_PER_PLAYER,
+  NEXT_PIECES_COUNT,
+  TETROMINOES,
   createGame,
   buildGrid,
   buildGameState,
@@ -8,6 +10,7 @@ const {
   spawnPiece,
   movePiece,
   rotatePiece,
+  dropPiece,
   tickGame,
   getTickInterval,
 } = require("../services/multitris");
@@ -130,5 +133,86 @@ describe("Moteur Multitris", () => {
     expect(state.players[0].piece).toEqual(game.players[0].piece);
     expect(state.players[0].lastSeq).toBe(0);
     expect(state.players[1].lastSeq).toBe(7);
+  });
+
+  it("donne 5 prochaines pièces à chaque joueur, et la première apparait quand il reçoit sa pièce", () => {
+    const game = createGame("ABCD", "part1", ["u1"]);
+    const queueBefore = [...game.players[0].nextPieces];
+    expect(queueBefore.length).toBe(NEXT_PIECES_COUNT);
+
+    spawnPiece(game, 0);
+
+    expect(game.players[0].piece.shape).toEqual(TETROMINOES[queueBefore[0]]);
+    // La file avance d'un cran et une nouvelle pièce est ajoutée à la fin
+    expect(game.players[0].nextPieces.slice(0, 4)).toEqual(queueBefore.slice(1));
+    expect(game.players[0].nextPieces.length).toBe(NEXT_PIECES_COUNT);
+  });
+
+  it("ne fait pas avancer la file quand la pièce ne peut pas apparaitre (place occupée par un autre joueur)", () => {
+    const game = createGame("ABCD", "part1", ["u1", "u2"]);
+    game.players[1].nextPieces[0] = "O"; // le carré apparait en colonnes 12 et 13 du joueur 2
+    game.players[0].piece = { shape: I_SHAPE, row: 0, col: 9 }; // pièce du joueur 1 qui déborde en colonne 12
+    const queueBefore = [...game.players[1].nextPieces];
+
+    expect(spawnPiece(game, 1)).toBe("waiting");
+
+    expect(game.players[1].piece).toBe(null);
+    expect(game.players[1].nextPieces).toEqual(queueBefore);
+  });
+
+  it("envoie dans l'état du jeu les formes des prochaines pièces", () => {
+    const game = createGame("ABCD", "part1", ["u1", "u2"]);
+    const state = buildGameState(game);
+    expect(state.players[0].nextPieces).toEqual(
+      game.players[0].nextPieces.map((name) => TETROMINOES[name])
+    );
+    expect(state.players[1].nextPieces.length).toBe(NEXT_PIECES_COUNT);
+  });
+
+  it("chute immédiate : la pièce descend d'un coup, est fixée en bas, et le joueur reçoit sa pièce suivante", () => {
+    const game = createGame("ABCD", "part1", ["u1"]);
+    spawnPiece(game, 0);
+    const nextAfterSpawn = game.players[0].nextPieces[0];
+
+    const result = dropPiece(game, 0);
+
+    expect(result.changed).toBe(true);
+    expect(result.gameOver).toBe(false);
+    expect(countCells(game.fixedGrid)).toBe(4);
+    expect(game.fixedGrid[ROWS - 1].some((cell) => cell !== 0)).toBe(true);
+    // Nouvelle pièce en haut : c'était la première de la file
+    expect(game.players[0].piece.row).toBe(0);
+    expect(game.players[0].piece.shape).toEqual(TETROMINOES[nextAfterSpawn]);
+  });
+
+  it("chute immédiate : une ligne complétée est supprimée et comptée pour le joueur", () => {
+    const game = createGame("ABCD", "part1", ["u1"]);
+    game.fixedGrid[ROWS - 1] = [1, 1, 1, 1, 1, 0, 0, 0, 0];
+    game.players[0].piece = { shape: I_SHAPE, row: 0, col: 5 };
+
+    const result = dropPiece(game, 0);
+
+    expect(result.clearedLines).toEqual([{ playerIndex: 0, rows: [ROWS - 1] }]);
+    expect(game.stats.completedLines).toBe(1);
+    expect(game.stats.playersStats[0].score).toBe(100);
+    expect(countCells(game.fixedGrid)).toBe(0);
+  });
+
+  it("chute immédiate : la pièce s'arrête sur la pièce d'un autre joueur sans être fixée", () => {
+    const game = createGame("ABCD", "part1", ["u1", "u2"]);
+    game.players[0].piece = { shape: I_SHAPE, row: 0, col: 6 }; // colonnes 6 à 9
+    game.players[1].piece = { shape: [[1, 1], [1, 1]], row: 10, col: 9 }; // carré en colonnes 9 et 10
+
+    const result = dropPiece(game, 0);
+
+    expect(result.changed).toBe(true);
+    expect(game.players[0].piece.row).toBe(9); // juste au dessus du carré
+    expect(game.players[0].piece.shape).toEqual(I_SHAPE);
+    expect(countCells(game.fixedGrid)).toBe(0);
+  });
+
+  it("chute immédiate : sans pièce, il ne se passe rien", () => {
+    const game = createGame("ABCD", "part1", ["u1"]);
+    expect(dropPiece(game, 0).changed).toBe(false);
   });
 });

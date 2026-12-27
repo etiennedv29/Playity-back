@@ -108,4 +108,17 @@ describe("Sockets Multitris : numéro des actions", () => {
     const lastState = io.broadcasts[io.broadcasts.length - 1].data;
     expect(lastState.players[0].lastSeq).toBe(5);
   });
+
+  it("chute immédiate : la pièce est fixée, le joueur reçoit sa pièce suivante et son numéro d'action", () => {
+    socket1.trigger("player_action", { code, action: "drop", seq: 4 });
+
+    expect(io.broadcasts.length).toBe(1);
+    const state = io.broadcasts[0].data;
+    expect(state.players[0].lastSeq).toBe(4);
+    // 4 cases posées en bas de la grille, et une nouvelle pièce en haut pour le joueur
+    const fixedCells = state.fixedGrid.reduce((total, row) => total + row.filter((c) => c !== 0).length, 0);
+    expect(fixedCells).toBe(4);
+    expect(state.players[0].piece.row).toBe(0);
+    expect(state.players[0].nextPieces.length).toBe(5);
+  });
 });
