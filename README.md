@@ -29,7 +29,7 @@ npx jest
 
 Le back est la seule référence du jeu. Le front envoie ce que le joueur veut faire, et affiche ce que le back renvoie.
 
-- `player_ready { code }` : l'écran de jeu est affiché. La partie démarre quand tous les joueurs sont prêts.
+- `player_ready { code }` : l'écran de jeu est affiché. La partie démarre quand tous les joueurs sont prêts. Le front renvoie ce message quand sa connexion est rétablie : le joueur reprend alors la partie et reçoit une nouvelle pièce (celle qu'il avait en main a été perdue).
 - `player_action { code, action, seq }` : `action` vaut `left`, `right`, `down`, `rotate` ou `drop` (chute immédiate). `seq` est le numéro de l'action, qui augmente à chaque action du joueur.
 - `game_state` : l'état du jeu. Il contient `grid` (grille complète à afficher), `fixedGrid` (pièces posées) et, pour chaque joueur, sa pièce en mouvement (`piece`), ses 5 prochaines pièces (`nextPieces`) et le numéro de sa dernière action traitée (`lastSeq`). Avec `lastSeq`, le front sait quelles actions le back a déjà traitées, et peut déplacer la pièce tout de suite à l'écran en attendant la réponse.
 - `part_scores`, `lines_cleared { playerIndex, rows }` et `end_game` : scores, lignes supprimées (pour l'animation) et fin de partie.

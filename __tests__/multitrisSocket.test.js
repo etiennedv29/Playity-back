@@ -13,15 +13,19 @@ jest.mock("../repository/parts", () => ({
   getPartById: jest.fn(async () => ({ lobby: "lobby1", status: "ongoing" })),
 }));
 
-const { gameStart, playerReady, playerAction } = require("../sockets/multitris");
+const { gameStart, playerReady, playerAction, playerDisconnect } = require("../sockets/multitris");
 
-// Faux socket : on enregistre les listeners et les messages envoyés
+// Faux socket : on enregistre les listeners et les messages envoyés. Chaque faux socket a son propre id de connexion
+let socketNumber = 0;
 const createFakeSocket = (userId) => {
   const handlers = {};
   const sent = [];
+  socketNumber++;
   return {
+    id: "socket" + socketNumber,
     userId,
     sent,
+    join: jest.fn(),
     on: (name, fn) => {
       handlers[name] = fn;
     },
@@ -55,6 +59,7 @@ describe("Sockets Multitris : numéro des actions", () => {
       gameStart(io, socket);
       playerReady(io, socket);
       playerAction(io, socket);
+      playerDisconnect(io, socket);
     });
 
     // L'admin lance la partie, puis les 2 joueurs sont prêts : la partie démarre
@@ -120,5 +125,48 @@ describe("Sockets Multitris : numéro des actions", () => {
     expect(fixedCells).toBe(4);
     expect(state.players[0].piece.row).toBe(0);
     expect(state.players[0].nextPieces.length).toBe(5);
+  });
+
+  // Dernier état du jeu diffusé aux joueurs
+  const getLastState = () => {
+    const states = io.broadcasts.filter((message) => message.name === "game_state");
+    return states[states.length - 1].data;
+  };
+
+  // Nouvelle connexion du joueur 2, comme le fait le navigateur quand il se reconnecte
+  const reconnectPlayer2 = () => {
+    const newSocket = createFakeSocket("u2");
+    playerReady(io, newSocket);
+    playerAction(io, newSocket);
+    playerDisconnect(io, newSocket);
+    newSocket.trigger("player_ready", { code });
+    return newSocket;
+  };
+
+  it("un joueur déconnecté perd sa pièce et n'en reçoit plus", () => {
+    socket2.trigger("disconnect");
+    expect(getLastState().players[1].piece).toBe(null);
+
+    jest.advanceTimersByTime(1500);
+    expect(getLastState().players[1].piece).toBe(null);
+  });
+
+  it("un joueur qui se reconnecte reprend la partie et reçoit une nouvelle pièce", () => {
+    socket2.trigger("disconnect");
+    const newSocket = reconnectPlayer2();
+
+    expect(newSocket.join).toHaveBeenCalledWith(code); // remis dans la salle de la partie
+    expect(newSocket.sent[0].name).toBe("game_state"); // il reçoit tout de suite l'état du jeu
+
+    jest.advanceTimersByTime(500);
+    expect(getLastState().players[1].piece).not.toBe(null);
+  });
+
+  it("la fermeture tardive de l'ancienne connexion ne retire pas le joueur reconnecté", () => {
+    reconnectPlayer2();
+    socket2.trigger("disconnect"); // le back s'aperçoit seulement maintenant que l'ancienne connexion est morte
+
+    jest.advanceTimersByTime(500);
+    expect(getLastState().players[1].piece).not.toBe(null);
   });
 });

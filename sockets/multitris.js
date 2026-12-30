@@ -192,6 +192,8 @@ function gameStart(io, socket) {
 /**
  * Un joueur prévient que son écran de jeu est affiché et prêt à recevoir la partie.
  * Il reçoit la grille actuelle, et la partie démarre quand tout le monde est prêt
+ * Ce message est aussi renvoyé quand un joueur se reconnecte en cours de partie (téléphone en veille, réseau instable...) :
+ * il reprend alors la partie, et reçoit une nouvelle pièce au prochain tick
  *
  * @param {*} io
  * @param {*} socket
@@ -206,6 +208,9 @@ function playerReady(io, socket) {
     }
 
     player.ready = true;
+    player.connected = true; // un joueur qui se reconnecte est de nouveau dans la partie
+    player.socketId = socket.id; // sa connexion actuelle (la précédente, si elle existe, ne compte plus)
+    socket.join(code); // une nouvelle connexion doit être remise dans la "salle" du lobby pour recevoir les messages de la partie
     console.log("[Multitris] Joueur prêt :", socket.userId);
     socket.emit("game_state", buildGameState(game));
     socket.emit("part_scores", game.stats);
@@ -297,9 +302,15 @@ function playerDisconnect(io, socket) {
         return;
       }
 
+      // Le joueur s'est peut-être déjà reconnecté avec une nouvelle connexion : la fermeture tardive de l'ancienne ne doit pas le retirer
+      const player = game.players[playerIndex];
+      if (player.socketId && player.socketId !== socket.id) {
+        return;
+      }
+
       console.log("[Multitris] Joueur déconnecté :", socket.userId, "(lobby", game.code + ")");
-      game.players[playerIndex].connected = false;
-      game.players[playerIndex].piece = null;
+      player.connected = false;
+      player.piece = null;
 
       if (game.players.every((p) => !p.connected)) {
         stopLoop(game);
