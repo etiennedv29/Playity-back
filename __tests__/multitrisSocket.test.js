@@ -6,14 +6,18 @@ jest.mock("../repository/lobbies", () => ({
   getLobbyByCode: jest.fn(async () => ({
     _id: "lobby1",
     admin: "u1",
+    nbPlayers: 4,
     players: [{ _id: "u1" }, { _id: "u2" }],
   })),
+  addPlayerToLobby: jest.fn(async () => ({ _id: "lobby1", players: [{ _id: "u1" }, { _id: "u2" }] })),
+  removePlayerToLobby: jest.fn(),
 }));
 jest.mock("../repository/parts", () => ({
   getPartById: jest.fn(async () => ({ lobby: "lobby1", status: "ongoing" })),
 }));
 
 const { gameStart, playerReady, playerAction, playerDisconnect } = require("../sockets/multitris");
+const registerLobby = require("../sockets/lobby");
 
 // Faux socket : on enregistre les listeners et les messages envoyés. Chaque faux socket a son propre id de connexion
 let socketNumber = 0;
@@ -30,7 +34,7 @@ const createFakeSocket = (userId) => {
       handlers[name] = fn;
     },
     emit: (name, data) => sent.push({ name, data }),
-    trigger: (name, data) => handlers[name](data),
+    trigger: (name, data, callback) => handlers[name](data, callback),
   };
 };
 
@@ -143,30 +147,60 @@ describe("Sockets Multitris : numéro des actions", () => {
     return newSocket;
   };
 
-  it("un joueur déconnecté perd sa pièce et n'en reçoit plus", () => {
+  it("un joueur déconnecté garde sa pièce, qui continue à tomber, puis reçoit les suivantes", () => {
     socket2.trigger("disconnect");
-    expect(getLastState().players[1].piece).toBe(null);
+    const rowAtDisconnect = getLastState().players[1].piece.row; // on retient le chiffre : l'objet pièce, lui, est modifié à chaque tick
 
-    jest.advanceTimersByTime(1500);
-    expect(getLastState().players[1].piece).toBe(null);
+    jest.advanceTimersByTime(500);
+    expect(getLastState().players[1].piece.row).toBe(rowAtDisconnect + 1);
+
+    // Assez longtemps pour qu'une pièce se pose : des cases du joueur 2 sont fixées et il a une nouvelle pièce
+    jest.advanceTimersByTime(15000);
+    const state = getLastState();
+    const cellsOfPlayer2 = state.fixedGrid.reduce((total, row) => total + row.filter((c) => c === 2).length, 0);
+    expect(cellsOfPlayer2).toBeGreaterThan(0);
+    expect(state.players[1].piece).not.toBe(null);
   });
 
-  it("un joueur qui se reconnecte reprend la partie et reçoit une nouvelle pièce", () => {
+  it("un joueur qui se reconnecte reprend la pièce en cours là où elle est arrivée", () => {
     socket2.trigger("disconnect");
+    jest.advanceTimersByTime(1000); // la pièce continue à tomber pendant l'absence
+    const pieceDuringAbsence = JSON.parse(JSON.stringify(getLastState().players[1].piece)); // copie figée de la pièce
+
     const newSocket = reconnectPlayer2();
 
     expect(newSocket.join).toHaveBeenCalledWith(code); // remis dans la salle de la partie
     expect(newSocket.sent[0].name).toBe("game_state"); // il reçoit tout de suite l'état du jeu
-
-    jest.advanceTimersByTime(500);
-    expect(getLastState().players[1].piece).not.toBe(null);
+    expect(newSocket.sent[0].data.players[1].piece).toEqual(pieceDuringAbsence);
   });
 
-  it("la fermeture tardive de l'ancienne connexion ne retire pas le joueur reconnecté", () => {
+  it("la fermeture tardive de l'ancienne connexion est ignorée quand le joueur s'est déjà reconnecté", () => {
     reconnectPlayer2();
+    io.broadcasts.length = 0;
     socket2.trigger("disconnect"); // le back s'aperçoit seulement maintenant que l'ancienne connexion est morte
 
-    jest.advanceTimersByTime(500);
-    expect(getLastState().players[1].piece).not.toBe(null);
+    expect(io.broadcasts.length).toBe(0); // le joueur n'est pas considéré comme déconnecté
+  });
+
+  // Le joueur recharge sa page : nouvelle connexion, qui passe par le lobby avant d'arriver sur la partie
+  const joinLobbyWithNewSocket = async (userId) => {
+    const newSocket = createFakeSocket(userId);
+    registerLobby(io, newSocket);
+    await newSocket.trigger("joinLobby", { code }, jest.fn());
+    return newSocket;
+  };
+
+  it("un joueur de la partie qui rejoint le lobby reçoit l'information que la partie est lancée", async () => {
+    socket2.trigger("disconnect");
+    const newSocket = await joinLobbyWithNewSocket("u2");
+
+    const started = newSocket.sent.find((message) => message.name === "gameStartedNow");
+    expect(started.data).toEqual({ gameStartInfo: true, startedBy: null, partId: "p1" });
+  });
+
+  it("un joueur qui n'est pas dans la partie ne reçoit pas l'information de lancement", async () => {
+    const newSocket = await joinLobbyWithNewSocket("u3");
+
+    expect(newSocket.sent.find((message) => message.name === "gameStartedNow")).toBeUndefined();
   });
 });

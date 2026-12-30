@@ -495,9 +495,6 @@ const tickGame = (game) => {
 
   for (let playerIndex = 0; playerIndex < game.players.length; playerIndex++) {
     const player = game.players[playerIndex];
-    if (!player.connected) {
-      continue;
-    }
 
     // Pas de pièce (début de partie ou place occupée au dernier tick) : on tente un spawn
     if (!player.piece) {

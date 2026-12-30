@@ -288,7 +288,8 @@ function playerAction(io, socket) {
 }
 
 /**
- * Si un joueur quitte la partie, sa pièce disparait et il ne reçoit plus de pièce.
+ * Si un joueur quitte la partie, ses pièces continuent à tomber (le jeu est collaboratif : la partie ne l'attend pas),
+ * mais il ne peut plus les diriger. S'il revient à temps, il reprend la pièce en cours là où elle est arrivée.
  * Quand plus personne n'est connecté, la partie est supprimée de la mémoire
  *
  * @param {*} io
@@ -310,7 +311,6 @@ function playerDisconnect(io, socket) {
 
       console.log("[Multitris] Joueur déconnecté :", socket.userId, "(lobby", game.code + ")");
       player.connected = false;
-      player.piece = null;
 
       if (game.players.every((p) => !p.connected)) {
         stopLoop(game);
@@ -327,7 +327,17 @@ function playerDisconnect(io, socket) {
   });
 }
 
+/**
+ * Retourne la partie en cours pour un lobby (undefined s'il n'y en a pas)
+ *
+ * @param {string} code
+ */
+function getRunningGame(code) {
+  return games.get(code);
+}
+
 module.exports = {
+  getRunningGame,
   gameStart,
   playerReady,
   playerAction,
