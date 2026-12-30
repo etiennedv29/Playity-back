@@ -3,6 +3,7 @@ const {
   removePlayerToLobby,
   addPlayerToLobby,
 } = require("../repository/lobbies");
+const { getRunningGame } = require("./multitris");
 
 const isAdminConnectedToLobby = (lobby) => {
   return lobby.players.some((player) => player["_id"] === lobby.admin);
@@ -45,6 +46,13 @@ module.exports = function register(io, socket) {
       socket.currentRoom = code;
 
       io.to(code).emit("userJoined", { lobby: lobbyToReturn });
+
+      // Si une partie est déjà en cours et que ce joueur y participe (il a rechargé sa page par exemple), on lui renvoie
+      // l'information de lancement, uniquement à lui : son écran affiche alors directement la partie au lieu du lobby
+      const game = getRunningGame(code);
+      if (game && game.players.some((player) => player.id === userId)) {
+        socket.emit("gameStartedNow", { gameStartInfo: true, startedBy: null, partId: game.partId });
+      }
 
       if (lobby) {
         return callback({ success: true, lobby: lobbyToReturn });
